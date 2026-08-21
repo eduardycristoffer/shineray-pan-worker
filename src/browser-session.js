@@ -4,9 +4,6 @@ const PAN_LOGIN_URL = process.env.PAN_LOGIN_URL || 'https://veiculos.bancopan.co
 const PAN_USERNAME = process.env.PAN_USERNAME;
 const PAN_PASSWORD = process.env.PAN_PASSWORD;
 
-let browserPromise = null;
-let paginaPromise = null;
-
 /**
  * O go!PAN usa o banner de cookies OneTrust, que fica por cima da página
  * e intercepta cliques até ser fechado. O botão de aceitar sempre usa o
@@ -39,61 +36,45 @@ async function fazerLogin(page) {
 
   // Espera sair da tela de login (troca de URL ou menu "Nova proposta" visível).
   await Promise.race([
-    page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 20000 }),
-    page.getByText('Nova proposta').waitFor({ state: 'visible', timeout: 20000 }),
+    page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 30000 }),
+    page.getByText('Nova proposta').waitFor({ state: 'visible', timeout: 30000 }),
   ]);
 }
 
-async function criarPaginaLogada(browser) {
-  // Um operador humano usa um navegador normal, não uma janela minúscula
-  // ou um viewport óbvio de headless — mantemos algo padrão de desktop.
-  const context = await browser.newContext({
-    viewport: { width: 1366, height: 768 },
-  });
-  const page = await context.newPage();
-  await fazerLogin(page);
-  return page;
-}
-
 /**
- * Retorna a MESMA aba (não uma nova) já autenticada no go!PAN, criando e
- * logando apenas na primeira chamada. Importante: reaproveitar a mesma
- * aba (não abrir abas novas) porque apps Angular como esse costumam
- * guardar parte do estado de sessão em sessionStorage, que não é
- * compartilhado entre abas mesmo dentro do mesmo contexto logado — uma
- * aba nova pareceria deslogada na prática mesmo com os cookies certos.
- * Isso também reflete como um operador humano realmente usa o portal:
- * loga uma vez, e clica em "Nova proposta" de novo na mesma aba pra cada
- * cliente, em vez de logar do zero a cada CPF.
- */
-async function getPagina() {
-  if (!browserPromise) {
-    browserPromise = chromium.launch({
-      headless: true,
-      args: ['--disable-blink-features=AutomationControlled'],
-    });
-  }
-  const browser = await browserPromise;
-
-  if (!paginaPromise) {
-    paginaPromise = criarPaginaLogada(browser);
-  }
-  return paginaPromise;
-}
-
-/**
- * Força um novo login na próxima consulta — usar quando uma consulta
- * perceber que a sessão expirou (ex.: caiu de volta na tela de login).
- */
-export function invalidarSessao() {
-  paginaPromise = null;
-}
-
-/**
- * Executa `fn(page)` na aba persistente já autenticada. Não fecha a aba
- * no final — ela continua viva pra próxima consulta da fila.
+ * Login NOVO e ISOLADO a cada chamada — cada consulta abre seu próprio
+ * navegador, loga do zero e fecha tudo no final.
+ *
+ * Por quê voltamos a isso: mantínhamos uma sessão única reaproveitada
+ * entre consultas, mas na prática os leads chegam espaçados por horas —
+ * a sessão do banco expira nesse intervalo de qualquer forma, e o
+ * ciclo de "detectar expirado -> logar de novo" se mostrou frágil (o
+ * próprio re-login às vezes falha). Login por consulta é mais simples e
+ * foi o que funcionou de forma confiável nos testes. A fila com
+ * espaçamento aleatório entre consultas (queue.js) já cobre a
+ * preocupação de "parecer robô" em caso de rajada de leads — não
+ * depende de manter uma sessão viva pra isso.
  */
 export async function comPaginaAutenticada(fn) {
-  const page = await getPagina();
-  return fn(page);
+  const browser = await chromium.launch({
+    headless: true,
+    args: ['--disable-blink-features=AutomationControlled'],
+  });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 1366, height: 768 },
+    });
+    const page = await context.newPage();
+    await fazerLogin(page);
+    return await fn(page);
+  } finally {
+    await browser.close().catch(() => {});
+  }
 }
+
+/**
+ * Mantido por compatibilidade com o retry de "sessão expirou" em
+ * pan-worker.js — agora é um no-op, já que cada consulta já começa com
+ * login novo e isolado (não há sessão persistente pra invalidar).
+ */
+export function invalidarSessao() {}
