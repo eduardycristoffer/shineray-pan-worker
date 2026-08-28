@@ -15,15 +15,33 @@ app.post('/consulta-cpf', (req, res) => {
     return res.status(401).json({ error: 'não autorizado' });
   }
 
-  const { consulta_id, cpf } = req.body || {};
+  const {
+    consulta_id,
+    cpf,
+    telefone,
+    valor_venda,
+    valor_entrada,
+    pan_modelo_busca,
+    pan_modelo_opcao,
+    pan_versao_opcao,
+    pan_ano_modelo,
+  } = req.body || {};
+
   if (!consulta_id || !cpf) {
     return res.status(400).json({ error: 'consulta_id e cpf são obrigatórios' });
   }
 
-  // Responde na hora — a consulta entra na fila e é processada uma de
-  // cada vez (com espaçamento variável), o worker nunca abre vários
-  // navegadores em paralelo.
-  const posicao = enfileirarConsulta(consulta_id, cpf);
+  const dados = {
+    telefone,
+    valorVenda: valor_venda,
+    valorEntrada: valor_entrada,
+    modeloBusca: pan_modelo_busca,
+    modeloOpcao: pan_modelo_opcao,
+    versaoOpcao: pan_versao_opcao,
+    anoModelo: pan_ano_modelo,
+  };
+
+  const posicao = enfileirarConsulta(consulta_id, cpf, dados);
   res.status(202).json({ accepted: true, consulta_id, posicao_na_fila: posicao });
 });
 

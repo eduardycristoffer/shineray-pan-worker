@@ -19,11 +19,9 @@ async function processarFila() {
   processando = true;
 
   while (fila.length > 0) {
-    const { consultaId, cpf } = fila.shift();
-    await processarConsulta(consultaId, cpf);
+    const { consultaId, cpf, dados } = fila.shift();
+    await processarConsulta(consultaId, cpf, dados);
 
-    // Espera um intervalo variável antes da próxima — nada de disparar
-    // consultas em sequência perfeita, isso é a assinatura de um script.
     if (fila.length > 0) {
       await esperar(jitter());
     }
@@ -32,13 +30,8 @@ async function processarFila() {
   processando = false;
 }
 
-/**
- * Adiciona uma consulta na fila e garante que o processamento está
- * rodando. Só uma consulta é processada por vez — rajadas de leads
- * esperam na fila em vez de abrir vários navegadores simultâneos.
- */
-export function enfileirarConsulta(consultaId, cpf) {
-  fila.push({ consultaId, cpf });
+export function enfileirarConsulta(consultaId, cpf, dados = {}) {
+  fila.push({ consultaId, cpf, dados });
   const posicao = fila.length;
   processarFila();
   return posicao;
