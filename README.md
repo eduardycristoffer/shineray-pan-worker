@@ -33,8 +33,12 @@ Quando o PAN não aprova na simulação, o robô sobe a entrada e tenta de novo 
 `entrada_maxima`. Sem esse campo há uma única tentativa. O preço nunca muda.
 
 O retorno leva `status`, `motivo` e um objeto `resultado` opcional (parcelas,
-seguros, entrada usada e o registro das tentativas). `reprovado` só sai quando
-o banco recusa; falha técnica ou aviso desconhecido sai como `erro`.
+seguros, entrada e o registro das tentativas). `reprovado` só sai quando o banco
+recusa; falha técnica ou aviso desconhecido sai como `erro`.
+
+A `entrada` do resultado não é a digitada: é o preço menos o valor liberado pelo
+banco ("Financiado" no card da oferta), nunca negativa. Zero é "sem entrada".
+Vem `null` quando o valor liberado não pôde ser lido, e aí não se promete nada.
 
 ## Fila, sessão e tempos
 
