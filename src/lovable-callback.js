@@ -21,6 +21,7 @@ export async function updateConsulta(consultaId, { status, motivo }) {
 
   const resp = await fetch(LOVABLE_CALLBACK_URL, {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${PAN_WORKER_SECRET}`,

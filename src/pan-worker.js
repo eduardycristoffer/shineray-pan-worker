@@ -1,8 +1,17 @@
 import { comPaginaAutenticada, invalidarSessao } from './browser-session.js';
 import { updateConsulta } from './lovable-callback.js';
+import {
+  aguardarOfertaNova,
+  lerDetalhesDaProposta,
+  lerParcelas,
+  montarMotivo,
+  numerosDeOfertas,
+} from './resultado-simulacao.js';
 
 const PAN_BASE_URL = process.env.PAN_BASE_URL || 'https://veiculos.bancopan.com.br/';
 const RESULT_TIMEOUT_MS = Number(process.env.RESULT_TIMEOUT_MS || 45000);
+// A simulação final é mais lenta que a pré-análise (já levou mais de 20s).
+const SIMULACAO_TIMEOUT_MS = Number(process.env.SIMULACAO_TIMEOUT_MS || 90000);
 
 /**
  * Mensagem genérica e educada pra QUALQUER erro técnico (timeout, seletor
@@ -124,15 +133,18 @@ async function preencherSimulacaoCompleta(page, dados) {
     return erroGenerico('moto sem mapeamento PAN configurado (pan_modelo_busca/valor de venda ausente) — configure em /admin/ofertas');
   }
 
+  // Sem celular o PAN mantém marca, modelo e o botão Simular desabilitados.
+  if (!telefone) {
+    return erroGenerico('consulta sem telefone — o PAN não libera a simulação sem celular');
+  }
+
   console.log(`[worker] etapa 2 — preenchendo simulação completa (modelo busca: "${modeloBusca}")`);
 
   // Telefone — inputid confirmado no HTML real; getByPlaceholder batia em
   // 2 elementos (o wrapper <mahoe-input> e o <input> real dentro dele).
-  if (telefone) {
-    const campoTelefone = page.locator('input[inputid="cellNumber"]');
-    await campoTelefone.click();
-    await campoTelefone.pressSequentially(String(telefone), { delay: delayDigitacao() });
-  }
+  const campoTelefone = page.locator('input[inputid="cellNumber"]');
+  await campoTelefone.click();
+  await campoTelefone.pressSequentially(String(telefone), { delay: delayDigitacao() });
 
   // Marca — sempre Shineray, único fabricante desse dealer.
   await page.getByPlaceholder('Marca').click();
@@ -189,6 +201,9 @@ async function preencherSimulacaoCompleta(page, dados) {
   const valorEntradaDigitado = await campoEntrada.inputValue().catch(() => null);
   console.log(`[worker] campo "Valor de entrada" após digitar: "${valorEntradaDigitado}"`);
 
+  // Fotografa as ofertas que já existiam para não confundir com a nova.
+  const ofertasAnteriores = await numerosDeOfertas(page);
+
   const botaoSimular = page.getByRole('button', { name: 'Simular' });
   await botaoSimular.click().catch(async (e) => {
     console.log(`[worker] clique direto no botão Simular falhou (${e.message}), tentando no componente pai`);
@@ -197,23 +212,61 @@ async function preencherSimulacaoCompleta(page, dados) {
   console.log(`[worker] clicou Simular, aguardando resultado final`);
 
   // Resultado final: popup "Proposta recusada" (mesma classe de modal) =
-  // reprovado. A ausência do popup NÃO prova aprovação (clique que não
-  // pegou, campo inválido ou portal lento dão o mesmo silêncio), então o
-  // timeout vira erro e o lead segue para atendimento humano. Só voltar a
-  // devolver 'aprovado' com um sinal positivo da tela de ofertas.
+  // reprovado; oferta NOVA com selo "Aprovado" = aprovado. Silêncio ou selo
+  // desconhecido vira erro e o lead segue para atendimento humano.
   const modalSelector = '.pan-mahoe-modal__container';
+  let desfecho;
   try {
-    const modal = await page.waitForSelector(modalSelector, { state: 'visible', timeout: RESULT_TIMEOUT_MS });
-    const texto = (await modal.innerText().catch(() => '')).trim();
+    desfecho = await Promise.any([
+      page
+        .waitForSelector(modalSelector, { state: 'visible', timeout: SIMULACAO_TIMEOUT_MS })
+        .then((modal) => ({ modal })),
+      aguardarOfertaNova(page, {
+        anteriores: ofertasAnteriores,
+        versao: versaoOpcao,
+        timeout: SIMULACAO_TIMEOUT_MS,
+      }).then((numero) => ({ numero })),
+    ]);
+  } catch {
+    return erroGenerico(
+      `simulação sem recusa e sem oferta nova em ${SIMULACAO_TIMEOUT_MS}ms — URL atual: ${page.url()}`,
+    );
+  }
+
+  if (desfecho.modal) {
+    const texto = (await desfecho.modal.innerText().catch(() => '')).trim();
     if (/sess[ãa]o expirou|fa[çc]a o login novamente/i.test(texto)) {
       return { status: 'erro', motivo: texto, sessaoExpirada: true };
     }
     return { status: 'reprovado', motivo: texto || 'Proposta recusada (texto não capturado)' };
-  } catch {
+  }
+
+  const { numero } = desfecho;
+  const parcelas = await lerParcelas(page, numero);
+  const aprovadas = parcelas.filter((p) => p.prazo && p.selo.toLowerCase() === 'aprovado');
+  if (!aprovadas.length) {
     return erroGenerico(
-      `simulação sem recusa e sem confirmação de aprovação em ${RESULT_TIMEOUT_MS}ms — URL atual: ${page.url()}`,
+      `oferta ${numero} sem selo Aprovado — selos: ${parcelas.map((p) => `${p.prazo}x=${p.selo}`).join(', ')}`,
     );
   }
+
+  let detalhes = null;
+  try {
+    detalhes = await lerDetalhesDaProposta(page, numero);
+  } catch (e) {
+    console.log(`[worker] aviso: aprovado, mas não li despesas/seguros (${e.message.split('\n')[0]})`);
+  }
+
+  return {
+    status: 'aprovado',
+    motivo: montarMotivo({
+      numero,
+      parcelas: aprovadas,
+      valorVenda,
+      valorEntrada: valorEntrada || 200,
+      detalhes,
+    }),
+  };
 }
 
 /**
