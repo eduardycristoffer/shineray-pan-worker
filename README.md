@@ -36,6 +36,21 @@ O retorno leva `status`, `motivo` e um objeto `resultado` opcional (parcelas,
 seguros, entrada usada e o registro das tentativas). `reprovado` só sai quando
 o banco recusa; falha técnica ou aviso desconhecido sai como `erro`.
 
+## Fila, sessão e tempos
+
+- Uma consulta por vez, na ordem de chegada, porque a conta no PAN é uma só.
+- Consultas em sequência reaproveitam o mesmo login (parado há menos de
+  `SESSAO_OCIOSA_MS`, 10 min, e com menos de `SESSAO_MAXIMA_MS`, 30 min).
+  `SESSAO_OCIOSA_MS=0` volta a um login por consulta.
+- Senha recusada pausa o login por 60 min; duas falhas seguidas, por 15 min.
+  Na pausa, os pedidos voltam como `erro` sem abrir o navegador. O log mostra
+  `ATENÇÃO`.
+- A resposta 202 traz `posicao_na_fila` e `estimativa_s`. O `/health` mostra a
+  fila e os tempos das últimas 50 consultas. O log `[tempo]` detalha cada etapa.
+- A fila fica na memória (o CPF não vai para o disco). Num deploy, a consulta
+  em andamento tem até 20 s e as que esperam voltam como `erro`. No Railway,
+  `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30` dá esse tempo.
+
 ## Rodar local
 
 ```bash

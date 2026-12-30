@@ -1,4 +1,4 @@
-import { comPaginaAutenticada, invalidarSessao } from './browser-session.js';
+import { comPaginaAutenticada, FalhaDeLogin, invalidarSessao } from './browser-session.js';
 import { updateConsulta } from './lovable-callback.js';
 import {
   aguardarOfertaNova,
@@ -66,19 +66,20 @@ function delayDigitacao() {
 }
 
 async function abrirNovaProposta(page) {
-  // Uma aba nova dentro do contexto já logado começa em branco — precisa
-  // navegar pra área autenticada antes de procurar qualquer elemento.
+  // O goto recarrega o portal, então não sobra dado do cliente anterior.
   await page.goto(PAN_BASE_URL, { waitUntil: 'domcontentloaded' });
 
-  // Se a sessão expirou, esse goto acaba redirecionando pro /login —
-  // nesse caso invalida a sessão guardada e deixa a próxima consulta
-  // forçar um novo login, em vez de insistir numa sessão morta.
-  if (/\/login/i.test(page.url())) {
-    invalidarSessao();
-    throw new Error('sessão expirada — será renovada na próxima consulta');
+  const menu = page.getByRole('complementary').getByText('Nova proposta', { exact: true });
+  const tela = await Promise.any([
+    menu.waitFor({ state: 'visible', timeout: 20000 }).then(() => 'menu'),
+    page.locator('#password').waitFor({ state: 'visible', timeout: 20000 }).then(() => 'login'),
+  ]).catch(() => 'nenhuma');
+
+  if (tela === 'login') {
+    throw Object.assign(new Error('sessão expirada'), { sessaoExpirada: true });
   }
 
-  await page.getByRole('complementary').getByText('Nova proposta', { exact: true }).click();
+  await menu.click();
 
   // "Financiamento" costuma já vir selecionado por padrão; clicar de novo
   // não quebra nada se já estiver marcado.
@@ -171,15 +172,15 @@ async function preencherSimulacaoCompleta(page, dados) {
 
   // Marca — sempre Shineray, único fabricante desse dealer.
   await page.getByPlaceholder('Marca').click();
-  await page.getByText('SHINERAY', { exact: true }).click();
+  await page.getByRole('option', { name: 'SHINERAY', exact: true }).click();
 
   // Modelo
   const campoModelo = page.getByPlaceholder('Procure por modelo...');
   await campoModelo.click();
   await campoModelo.pressSequentially(modeloBusca, { delay: delayDigitacao() });
   const opcaoModelo = modeloOpcao
-    ? page.getByText(modeloOpcao, { exact: true }).first()
-    : page.getByText(modeloBusca, { exact: false }).first();
+    ? page.getByRole('option', { name: modeloOpcao, exact: true }).first()
+    : page.getByRole('option', { name: modeloBusca }).first();
   await opcaoModelo.waitFor({ state: 'visible', timeout: 10000 });
   await opcaoModelo.click();
   console.log(`[worker] modelo selecionado: ${modeloOpcao || '(match parcial por ' + modeloBusca + ')'}`);
@@ -187,14 +188,15 @@ async function preencherSimulacaoCompleta(page, dados) {
   // Ano — campo de input com dropdown de opções fixas (não precisa digitar).
   if (anoModelo) {
     await page.getByPlaceholder('Ano').click();
-    await page.getByText(String(anoModelo), { exact: true }).click();
+    await page.getByRole('option', { name: String(anoModelo), exact: true }).first().click();
   }
 
   // 0 km — checkbox real dentro do componente mahoe-checkbox.
-  await page
-    .locator('input[checkboxname="is0km"]')
-    .check()
-    .catch((e) => console.log(`[worker] aviso: não consegui marcar 0km (${e.message})`));
+  const zeroKm = page.locator('input[checkboxname="is0km"]');
+  await zeroKm
+    .check({ timeout: 5000 })
+    .catch(() => zeroKm.dispatchEvent('click', {}, { timeout: 2000 }))
+    .catch((e) => console.log(`[worker] aviso: não consegui marcar 0km (${e.message.split('\n')[0]})`));
 
   // Versão — costuma abrir logo depois do ano/0km; se só existe uma opção
   // pro modelo escolhido, ela pode já vir selecionada sozinha.
@@ -203,7 +205,7 @@ async function preencherSimulacaoCompleta(page, dados) {
   if (versaoApareceu) {
     await campoVersao.click();
     const opcaoVersao = versaoOpcao
-      ? page.getByText(versaoOpcao, { exact: true }).first()
+      ? page.getByRole('option', { name: versaoOpcao, exact: true }).first()
       : page.getByRole('option').first();
     await opcaoVersao.waitFor({ state: 'visible', timeout: 10000 });
     await opcaoVersao.click();
@@ -316,62 +318,91 @@ async function simular(page, cpf, dados, prazoLimite) {
   };
 }
 
-/**
- * Executa a consulta completa de um CPF no go!PAN: pré-análise, e se
- * pré-aprovado, continua sozinho pra simulação final. Manda DOIS
- * callbacks pro Lovable quando chega em pré-aprovado (estágio
- * intermediário visível no Kanban) e no resultado final.
- *
- * Se a sessão expirar no meio do processo, invalida e tenta de novo UMA
- * vez (loga de novo do zero) antes de desistir.
- */
-export async function processarConsulta(
-  consultaId,
-  cpf,
-  dados = {},
-  tentativa = 1,
-  prazoLimite = Date.now() + PRAZO_TENTATIVAS_MS,
-) {
-  console.log(`[worker] iniciando consulta ${consultaId} (cpf ${maskCpf(cpf)})${tentativa > 1 ? ` [tentativa ${tentativa}]` : ''}`);
+const segundos = (ms) => (ms / 1000).toFixed(1);
 
-  try {
-    const resultadoFinal = await comPaginaAutenticada(async (page) => {
-      await abrirNovaProposta(page);
-      const resultadoPre = await preencherCpfEAguardarPreAnalise(page, cpf);
+/** Uma ida ao portal: pré-análise e, se passar, a simulação. */
+async function consultarNoPortal(consultaId, cpf, dados, estado, tempos) {
+  return comPaginaAutenticada(async (page, reaproveitada) => {
+    estado.reaproveitada = reaproveitada;
+    let inicio = Date.now();
+    await abrirNovaProposta(page);
+    const resultadoPre = await preencherCpfEAguardarPreAnalise(page, cpf);
+    tempos.pre_analise = Date.now() - inicio;
 
-      if (resultadoPre.sessaoExpirada || resultadoPre.status !== 'pre_aprovado') {
-        // Sessão caiu, ou já reprovou/deu erro na pré-análise — não
-        // continua pra etapa de simulação.
-        return resultadoPre;
-      }
+    if (resultadoPre.sessaoExpirada || resultadoPre.status !== 'pre_aprovado') {
+      return resultadoPre;
+    }
 
-      // Pré-aprovado: avisa o Lovable já (estágio intermediário do funil),
-      // antes de continuar sozinho pro resto da simulação.
+    // Pré-aprovado: avisa o Lovable uma vez só, mesmo que a consulta repita.
+    if (!estado.avisouPreAprovado) {
+      estado.avisouPreAprovado = true;
       await updateConsulta(consultaId, { status: 'pre_aprovado', motivo: '' }).catch((e) =>
         console.error(`[worker] falha ao avisar pré-aprovado da consulta ${consultaId}:`, e.message),
       );
       console.log(`[worker] consulta ${consultaId} -> pre_aprovado, continuando simulação completa`);
-
-      return simular(page, cpf, dados, prazoLimite);
-    });
-
-    if (resultadoFinal.sessaoExpirada && tentativa === 1) {
-      console.log(`[worker] sessão expirou durante a consulta ${consultaId} — invalidando e tentando de novo`);
-      invalidarSessao();
-      return processarConsulta(consultaId, cpf, dados, 2, prazoLimite);
     }
 
-    // Se a sessão caiu de novo mesmo depois do retry, não manda o texto
-    // técnico "sessão expirou" pro cliente — vira erro genérico também.
-    const resultadoParaEnviar = resultadoFinal.sessaoExpirada
-      ? erroGenerico(`sessão expirou mesmo após retry: ${resultadoFinal.motivo}`)
-      : resultadoFinal;
+    inicio = Date.now();
+    const resultado = await simular(page, cpf, dados, estado.prazoLimite);
+    tempos.simulacao = Date.now() - inicio;
+    return resultado;
+  }, tempos);
+}
 
-    await updateConsulta(consultaId, resultadoParaEnviar);
-    console.log(`[worker] consulta ${consultaId} -> ${resultadoParaEnviar.status}${resultadoParaEnviar.motivo ? ` (${resultadoParaEnviar.motivo})` : ''}`);
-  } catch (err) {
-    console.error(`[worker] erro na consulta ${consultaId}:`, err.message);
-    const erro = erroGenerico(err.message);
-    await updateConsulta(consultaId, erro).catch(() => {});
+/**
+ * Executa a consulta completa de um CPF no go!PAN e manda o resultado ao
+ * Lovable (antes disso, um aviso intermediário de pré-aprovado).
+ *
+ * Repete UMA vez, com login novo, se a sessão expirou ou se uma sessão
+ * reaproveitada falhou. Devolve à fila o status, os tempos de cada etapa e
+ * se o login falhou.
+ */
+export async function processarConsulta(consultaId, cpf, dados = {}) {
+  console.log(`[worker] iniciando consulta ${consultaId} (cpf ${maskCpf(cpf)})`);
+  const estado = { prazoLimite: Date.now() + PRAZO_TENTATIVAS_MS, avisouPreAprovado: false };
+  const tempos = {};
+  let final;
+  let login = 'ok';
+
+  for (let tentativa = 1; tentativa <= 2; tentativa += 1) {
+    estado.reaproveitada = false;
+    try {
+      final = await consultarNoPortal(consultaId, cpf, dados, estado, tempos);
+    } catch (err) {
+      if (err instanceof FalhaDeLogin) {
+        login = err.recusado ? 'recusado' : 'falhou';
+        final = erroGenerico(err.message);
+        break;
+      }
+      final = { ...erroGenerico(err.message.split('\n')[0]), sessaoExpirada: err.sessaoExpirada };
+    }
+
+    // Depois de erro, a tela fica em estado desconhecido.
+    if (final.sessaoExpirada || final.status === 'erro') invalidarSessao();
+    // Se a simulação já rodou, repetir criaria outra proposta no PAN. E só
+    // repete com folga de tempo: perto do limite a fila já vai abandonar esta
+    // consulta, e uma repetição tardia abriria um segundo navegador.
+    const valeRepetir =
+      final.sessaoExpirada ||
+      (estado.reaproveitada && final.status === 'erro' && tempos.simulacao === undefined);
+    const temTempo = Date.now() + TEMPO_POR_TENTATIVA_MS < estado.prazoLimite;
+    if (!valeRepetir || !temTempo || tentativa === 2) break;
+    console.log(`[worker] consulta ${consultaId}: repetindo com login novo`);
   }
+
+  // Sessão caída nunca vira texto técnico para o cliente.
+  if (final.sessaoExpirada) final = erroGenerico('sessão expirou mesmo após retry');
+
+  const { status, motivo, resultado } = final;
+  try {
+    await updateConsulta(consultaId, { status, motivo, resultado });
+  } catch (e) {
+    console.error(`[worker] falha ao devolver a consulta ${consultaId}: ${e.message}`);
+  }
+  const semDocumento = (motivo || '').replace(/\d{3}\.?\d{3}\.?\d{3}-?\d{2}/g, '***');
+  console.log(`[worker] consulta ${consultaId} -> ${status}${semDocumento ? ` (${semDocumento})` : ''}`);
+  const etapas = Object.entries(tempos).map(([etapa, ms]) => `${etapa}=${segundos(ms)}s`).join(' ');
+  console.log(`[tempo] consulta ${consultaId} ${estado.reaproveitada ? 'sessão reaproveitada' : 'sessão nova'} ${etapas}`);
+
+  return { status, tempos, login };
 }

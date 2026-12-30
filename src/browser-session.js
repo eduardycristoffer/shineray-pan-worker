@@ -4,6 +4,24 @@ const PAN_LOGIN_URL = process.env.PAN_LOGIN_URL || 'https://veiculos.bancopan.co
 const PAN_USERNAME = process.env.PAN_USERNAME;
 const PAN_PASSWORD = process.env.PAN_PASSWORD;
 const SESSAO_TIMEOUT_MS = Number(process.env.SESSAO_TIMEOUT_MS || 230000);
+const LOGIN_TIMEOUT_MS = Number(process.env.LOGIN_TIMEOUT_MS || 30000);
+// A sessão só é aproveitada em rajada: parada há pouco tempo e ainda nova.
+// SESSAO_OCIOSA_MS=0 desliga o reaproveitamento.
+const SESSAO_OCIOSA_MS = Number(process.env.SESSAO_OCIOSA_MS ?? 10 * 60_000);
+const SESSAO_MAXIMA_MS = Number(process.env.SESSAO_MAXIMA_MS ?? 30 * 60_000);
+
+const TEXTO_DE_LOGIN_RECUSADO =
+  /usu[áa]rio ou senha inv[áa]lid|(usu[áa]rio|conta|acesso) (est[áa] )?bloquead/i;
+
+let sessao = null;
+
+export class FalhaDeLogin extends Error {
+  constructor(mensagem, { recusado = false } = {}) {
+    super(mensagem);
+    this.name = 'FalhaDeLogin';
+    this.recusado = recusado;
+  }
+}
 
 /**
  * O go!PAN usa o banner de cookies OneTrust, que fica por cima da página
@@ -21,66 +39,114 @@ async function fecharBannerCookies(page) {
   }
 }
 
-async function fazerLogin(page) {
-  await page.goto(PAN_LOGIN_URL, { waitUntil: 'domcontentloaded' });
-  await fecharBannerCookies(page);
-
-  await page.locator('#login').fill(PAN_USERNAME);
-
-  // O campo de senha vem com readonly no load e libera no foco (proteção
-  // contra autofill). Clicar antes de digitar garante que o estado muda.
-  const senhaInput = page.locator('#password');
-  await senhaInput.click();
-  await senhaInput.pressSequentially(PAN_PASSWORD, { delay: 30 });
-
-  await page.getByRole('button', { name: 'Entrar' }).click();
-
-  // Espera sair da tela de login (troca de URL ou menu "Nova proposta" visível).
-  await Promise.race([
-    page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 30000 }),
-    page.getByText('Nova proposta').waitFor({ state: 'visible', timeout: 30000 }),
-  ]);
-}
-
-/**
- * Login NOVO e ISOLADO a cada chamada — cada consulta abre seu próprio
- * navegador, loga do zero e fecha tudo no final.
- *
- * Por quê voltamos a isso: mantínhamos uma sessão única reaproveitada
- * entre consultas, mas na prática os leads chegam espaçados por horas —
- * a sessão do banco expira nesse intervalo de qualquer forma, e o
- * ciclo de "detectar expirado -> logar de novo" se mostrou frágil (o
- * próprio re-login às vezes falha). Login por consulta é mais simples e
- * foi o que funcionou de forma confiável nos testes. A fila com
- * espaçamento aleatório entre consultas (queue.js) já cobre a
- * preocupação de "parecer robô" em caso de rajada de leads — não
- * depende de manter uma sessão viva pra isso.
- */
-export async function comPaginaAutenticada(fn) {
-  const browser = await chromium.launch({
-    headless: true,
-    args: ['--disable-blink-features=AutomationControlled'],
-  });
-  // Fechar o navegador faz as chamadas pendentes falharem, em vez de
-  // deixar um Chromium vivo para sempre quando algo trava.
-  const limite = setTimeout(() => browser.close().catch(() => {}), SESSAO_TIMEOUT_MS);
+export async function fazerLogin(page) {
   try {
-    const context = await browser.newContext({
-      viewport: { width: 1366, height: 768 },
-    });
-    const page = await context.newPage();
-    await fazerLogin(page);
-    return await fn(page);
-  } finally {
-    clearTimeout(limite);
-    // Sem await: o close() também pode pendurar e não deve segurar a fila.
-    browser.close().catch(() => {});
+    await page.goto(PAN_LOGIN_URL, { waitUntil: 'domcontentloaded' });
+    await fecharBannerCookies(page);
+
+    await page.locator('#login').fill(PAN_USERNAME);
+
+    // O campo de senha vem com readonly no load e libera no foco (proteção
+    // contra autofill). Clicar antes de digitar garante que o estado muda.
+    const senhaInput = page.locator('#password');
+    await senhaInput.click();
+    await senhaInput.pressSequentially(PAN_PASSWORD, { delay: 30 });
+
+    await page.getByRole('button', { name: 'Entrar' }).click();
+
+    // Sai da tela de login (URL ou menu "Nova proposta") ou o PAN recusa o acesso.
+    const desfecho = await Promise.any([
+      page
+        .waitForURL((url) => !url.pathname.includes('/login'), { timeout: LOGIN_TIMEOUT_MS })
+        .then(() => 'entrou'),
+      page
+        .getByText('Nova proposta')
+        .waitFor({ state: 'visible', timeout: LOGIN_TIMEOUT_MS })
+        .then(() => 'entrou'),
+      page
+        .getByText(TEXTO_DE_LOGIN_RECUSADO)
+        .first()
+        .waitFor({ state: 'visible', timeout: LOGIN_TIMEOUT_MS })
+        .then(() => 'recusado'),
+    ]);
+    if (desfecho === 'recusado') {
+      throw new FalhaDeLogin('o PAN recusou usuário ou senha', { recusado: true });
+    }
+  } catch (e) {
+    if (e instanceof FalhaDeLogin) throw e;
+    // Só a primeira linha: o detalhe do Playwright pode repetir o que foi digitado.
+    const causa = (e.errors?.[0]?.message || e.message || '').split('\n')[0];
+    throw new FalhaDeLogin(`login não concluiu (${causa})`);
   }
 }
 
+async function abrirSessao(tempos) {
+  let inicio = Date.now();
+  const browser = await chromium.launch({
+    headless: true,
+    args: ['--disable-blink-features=AutomationControlled'],
+    // Num deploy a fila decide quando fechar; sem isso o Playwright mata o
+    // navegador no SIGTERM, no meio da consulta em andamento.
+    handleSIGTERM: false,
+  });
+  tempos.navegador = Date.now() - inicio;
+  try {
+    const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    const page = await context.newPage();
+    inicio = Date.now();
+    await fazerLogin(page);
+    tempos.login = Date.now() - inicio;
+    return { browser, page, criadaEm: Date.now(), usadaEm: Date.now(), ociosa: null };
+  } catch (e) {
+    browser.close().catch(() => {});
+    throw e;
+  }
+}
+
+export function invalidarSessao() {
+  const atual = sessao;
+  sessao = null;
+  if (!atual) return;
+  clearTimeout(atual.ociosa);
+  // Sem await: o close() também pode pendurar e não deve segurar a fila.
+  atual.browser.close().catch(() => {});
+}
+
+function podeAproveitar() {
+  if (!sessao || !sessao.browser.isConnected()) return false;
+  const agora = Date.now();
+  return agora - sessao.usadaEm < SESSAO_OCIOSA_MS && agora - sessao.criadaEm < SESSAO_MAXIMA_MS;
+}
+
 /**
- * Mantido por compatibilidade com o retry de "sessão expirou" em
- * pan-worker.js — agora é um no-op, já que cada consulta já começa com
- * login novo e isolado (não há sessão persistente pra invalidar).
+ * Entrega uma página logada. Consulta isolada (a maioria) abre navegador e
+ * login novos. Em rajada, reaproveita a mesma sessão: é mais rápido e faz
+ * o PAN receber um login, e não um por cliente.
  */
-export function invalidarSessao() {}
+export async function comPaginaAutenticada(fn, tempos = {}) {
+  const reaproveitada = podeAproveitar();
+  if (!reaproveitada) {
+    invalidarSessao();
+    sessao = await abrirSessao(tempos);
+  }
+  const atual = sessao;
+  clearTimeout(atual.ociosa);
+  // Fechar o navegador faz as chamadas pendentes falharem, em vez de
+  // deixar um Chromium vivo para sempre quando algo trava.
+  const limite = setTimeout(() => atual.browser.close().catch(() => {}), SESSAO_TIMEOUT_MS);
+  try {
+    const resultado = await fn(atual.page, reaproveitada);
+    atual.usadaEm = Date.now();
+    return resultado;
+  } catch (e) {
+    // Tela em estado desconhecido: a próxima consulta começa do zero.
+    if (sessao === atual) invalidarSessao();
+    throw e;
+  } finally {
+    clearTimeout(limite);
+    if (sessao === atual) {
+      atual.ociosa = setTimeout(invalidarSessao, SESSAO_OCIOSA_MS);
+      atual.ociosa.unref?.();
+    }
+  }
+}
