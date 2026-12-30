@@ -5,13 +5,24 @@ import {
   lerDetalhesDaProposta,
   lerParcelas,
   montarMotivo,
+  montarResultado,
   numerosDeOfertas,
 } from './resultado-simulacao.js';
+import { planoDeEntradas, simularComTentativas } from './tentativas.js';
 
 const PAN_BASE_URL = process.env.PAN_BASE_URL || 'https://veiculos.bancopan.com.br/';
 const RESULT_TIMEOUT_MS = Number(process.env.RESULT_TIMEOUT_MS || 45000);
 // A simulação final é mais lenta que a pré-análise (já levou mais de 20s).
 const SIMULACAO_TIMEOUT_MS = Number(process.env.SIMULACAO_TIMEOUT_MS || 90000);
+// Janela para as novas tentativas. Fica abaixo do limite da fila (240s).
+const PRAZO_TENTATIVAS_MS = Number(process.env.PRAZO_TENTATIVAS_MS || 220000);
+const TEMPO_POR_TENTATIVA_MS = Number(process.env.TEMPO_POR_TENTATIVA_MS || 75000);
+
+// Classe real confirmada no HTML do modal. O MESMO componente avisa recusa,
+// "sessão expirou" e outras coisas, então o texto é que decide.
+const MODAL = '.pan-mahoe-modal__container';
+const TEXTO_DE_RECUSA =
+  /(n[ãa]o\s+[^.\n]{0,30}?(eleg[íi]vel|aprovad)|ineleg[íi]vel|recusad|reprovad)/i;
 
 /**
  * Mensagem genérica e educada pra QUALQUER erro técnico (timeout, seletor
@@ -30,6 +41,22 @@ function erroGenerico(detalheInterno) {
 
 function maskCpf(cpf) {
   return cpf ? `${cpf.slice(0, 3)}.***.***-**` : 'cpf-vazio';
+}
+
+async function classificarModal(modal) {
+  const ler = async () => (await modal.innerText().catch(() => '')).trim();
+  let texto = await ler();
+  if (!texto) {
+    await new Promise((r) => setTimeout(r, 500));
+    texto = await ler();
+  }
+  if (/sess[ãa]o expirou|fa[çc]a o login novamente/i.test(texto)) {
+    return { status: 'erro', motivo: texto, sessaoExpirada: true };
+  }
+  if (TEXTO_DE_RECUSA.test(texto)) return { status: 'reprovado', motivo: texto };
+  // Aviso desconhecido é problema técnico, nunca recusa de crédito.
+  const semDocumento = texto.replace(/\d{3}\.?\d{3}\.?\d{3}-?\d{2}/g, '***');
+  return erroGenerico(`aviso do PAN não reconhecido: "${semDocumento.slice(0, 300)}"`);
 }
 
 /** Delay aleatório entre teclas — digitação perfeitamente uniforme é um
@@ -79,26 +106,17 @@ async function preencherCpfEAguardarPreAnalise(page, cpf) {
   await cpfInput.click();
   await cpfInput.pressSequentially(cpf, { delay: delayDigitacao() });
 
-  const valorDigitado = await cpfInput.inputValue().catch(() => null);
+  // Prazo curto: se o portal já trocou de tela, o campo sumiu e não há por que esperar 30s.
+  const valorDigitado = await cpfInput.inputValue({ timeout: 1000 }).catch(() => null);
   console.log(`[worker] valor no campo após digitar tem ${valorDigitado ? valorDigitado.length : 0} caractere(s)`);
 
   const sucesso = page
     .waitForURL((url) => /comparador/i.test(url.pathname), { timeout: RESULT_TIMEOUT_MS })
     .then(() => ({ status: 'pre_aprovado', motivo: null }));
 
-  // Classe real confirmada no HTML do modal: pan-mahoe-modal__container.
-  // O MESMO componente também avisa "sessão expirou" — tratado à parte
-  // pra não classificar um CPF como reprovado por engano.
-  const modalSelector = '.pan-mahoe-modal__container';
   const falha = page
-    .waitForSelector(modalSelector, { state: 'visible', timeout: RESULT_TIMEOUT_MS })
-    .then(async (el) => {
-      const texto = (await el.innerText().catch(() => '')).trim();
-      if (/sess[ãa]o expirou|fa[çc]a o login novamente/i.test(texto)) {
-        return { status: 'erro', motivo: texto, sessaoExpirada: true };
-      }
-      return { status: 'reprovado', motivo: texto || 'modal de recusa (texto não capturado)' };
-    });
+    .waitForSelector(MODAL, { state: 'visible', timeout: RESULT_TIMEOUT_MS })
+    .then(classificarModal);
 
   try {
     return await Promise.race([sucesso, falha]);
@@ -131,6 +149,11 @@ async function preencherSimulacaoCompleta(page, dados) {
 
   if (!modeloBusca || !valorVenda) {
     return erroGenerico('moto sem mapeamento PAN configurado (pan_modelo_busca/valor de venda ausente) — configure em /admin/ofertas');
+  }
+
+  // A entrada vem da loja/lead; o robô não assume um valor próprio.
+  if (valorEntrada === undefined || valorEntrada === null || valorEntrada === '' || !(Number(valorEntrada) >= 0)) {
+    return erroGenerico('consulta sem valor de entrada — configure a entrada da moto na loja');
   }
 
   // Sem celular o PAN mantém marca, modelo e o botão Simular desabilitados.
@@ -197,7 +220,7 @@ async function preencherSimulacaoCompleta(page, dados) {
 
   const campoEntrada = page.locator('input[inputid="requestedEntry"]');
   await campoEntrada.click();
-  await campoEntrada.pressSequentially(String(Math.round(Number(valorEntrada || 200))), { delay: delayDigitacao() });
+  await campoEntrada.pressSequentially(String(Math.round(Number(valorEntrada))), { delay: delayDigitacao() });
   const valorEntradaDigitado = await campoEntrada.inputValue().catch(() => null);
   console.log(`[worker] campo "Valor de entrada" após digitar: "${valorEntradaDigitado}"`);
 
@@ -211,15 +234,14 @@ async function preencherSimulacaoCompleta(page, dados) {
   });
   console.log(`[worker] clicou Simular, aguardando resultado final`);
 
-  // Resultado final: popup "Proposta recusada" (mesma classe de modal) =
-  // reprovado; oferta NOVA com selo "Aprovado" = aprovado. Silêncio ou selo
-  // desconhecido vira erro e o lead segue para atendimento humano.
-  const modalSelector = '.pan-mahoe-modal__container';
+  // Resultado final: popup de recusa = reprovado; oferta NOVA com selo
+  // "Aprovado" = aprovado. Silêncio ou selo desconhecido vira erro e o lead
+  // segue para atendimento humano.
   let desfecho;
   try {
     desfecho = await Promise.any([
       page
-        .waitForSelector(modalSelector, { state: 'visible', timeout: SIMULACAO_TIMEOUT_MS })
+        .waitForSelector(MODAL, { state: 'visible', timeout: SIMULACAO_TIMEOUT_MS })
         .then((modal) => ({ modal })),
       aguardarOfertaNova(page, {
         anteriores: ofertasAnteriores,
@@ -233,21 +255,18 @@ async function preencherSimulacaoCompleta(page, dados) {
     );
   }
 
-  if (desfecho.modal) {
-    const texto = (await desfecho.modal.innerText().catch(() => '')).trim();
-    if (/sess[ãa]o expirou|fa[çc]a o login novamente/i.test(texto)) {
-      return { status: 'erro', motivo: texto, sessaoExpirada: true };
-    }
-    return { status: 'reprovado', motivo: texto || 'Proposta recusada (texto não capturado)' };
-  }
+  if (desfecho.modal) return classificarModal(desfecho.modal);
 
   const { numero } = desfecho;
   const parcelas = await lerParcelas(page, numero);
   const aprovadas = parcelas.filter((p) => p.prazo && p.selo.toLowerCase() === 'aprovado');
   if (!aprovadas.length) {
-    return erroGenerico(
-      `oferta ${numero} sem selo Aprovado — selos: ${parcelas.map((p) => `${p.prazo}x=${p.selo}`).join(', ')}`,
-    );
+    return {
+      ...erroGenerico(
+        `oferta ${numero} sem selo Aprovado — selos: ${parcelas.map((p) => `${p.prazo}x=${p.selo}`).join(', ')}`,
+      ),
+      causa: 'sem_prazo_aprovado',
+    };
   }
 
   let detalhes = null;
@@ -257,15 +276,43 @@ async function preencherSimulacaoCompleta(page, dados) {
     console.log(`[worker] aviso: aprovado, mas não li despesas/seguros (${e.message.split('\n')[0]})`);
   }
 
+  const aprovacao = { numero, parcelas: aprovadas, valorVenda, valorEntrada, detalhes };
   return {
     status: 'aprovado',
-    motivo: montarMotivo({
-      numero,
-      parcelas: aprovadas,
-      valorVenda,
-      valorEntrada: valorEntrada || 200,
-      detalhes,
-    }),
+    motivo: montarMotivo(aprovacao),
+    resultado: montarResultado(aprovacao),
+  };
+}
+
+/** Simulação final com novas tentativas de entrada quando o PAN não aprova. */
+async function simular(page, cpf, dados, prazoLimite) {
+  const entradas = planoDeEntradas(dados);
+  const { resultado, tentativas } = await simularComTentativas({
+    entradas,
+    prazoLimite,
+    tempoPorTentativa: TEMPO_POR_TENTATIVA_MS,
+    simular: (entrada) => preencherSimulacaoCompleta(page, { ...dados, valorEntrada: entrada }),
+    reabrir: async () => {
+      await abrirNovaProposta(page);
+      return preencherCpfEAguardarPreAnalise(page, cpf);
+    },
+    falha: erroGenerico,
+  });
+  if (resultado.sessaoExpirada || !tentativas.length) return resultado;
+
+  const pedida = Number(entradas[0]);
+  const usada = tentativas.at(-1).entrada;
+  let { motivo } = resultado;
+  if (resultado.status === 'aprovado' && usada > pedida) {
+    motivo += ` Para aprovar, a entrada precisou subir de R$ ${pedida} para R$ ${usada}.`;
+  }
+  console.log(
+    `[worker] tentativas: ${tentativas.map((t) => `${t.n}) entrada ${t.entrada} = ${t.motivo}`).join('; ')}`,
+  );
+  return {
+    ...resultado,
+    motivo,
+    resultado: { ...resultado.resultado, entrada_pedida: pedida, tentativas },
   };
 }
 
@@ -278,7 +325,13 @@ async function preencherSimulacaoCompleta(page, dados) {
  * Se a sessão expirar no meio do processo, invalida e tenta de novo UMA
  * vez (loga de novo do zero) antes de desistir.
  */
-export async function processarConsulta(consultaId, cpf, dados = {}, tentativa = 1) {
+export async function processarConsulta(
+  consultaId,
+  cpf,
+  dados = {},
+  tentativa = 1,
+  prazoLimite = Date.now() + PRAZO_TENTATIVAS_MS,
+) {
   console.log(`[worker] iniciando consulta ${consultaId} (cpf ${maskCpf(cpf)})${tentativa > 1 ? ` [tentativa ${tentativa}]` : ''}`);
 
   try {
@@ -299,13 +352,13 @@ export async function processarConsulta(consultaId, cpf, dados = {}, tentativa =
       );
       console.log(`[worker] consulta ${consultaId} -> pre_aprovado, continuando simulação completa`);
 
-      return preencherSimulacaoCompleta(page, dados);
+      return simular(page, cpf, dados, prazoLimite);
     });
 
     if (resultadoFinal.sessaoExpirada && tentativa === 1) {
       console.log(`[worker] sessão expirou durante a consulta ${consultaId} — invalidando e tentando de novo`);
       invalidarSessao();
-      return processarConsulta(consultaId, cpf, dados, 2);
+      return processarConsulta(consultaId, cpf, dados, 2, prazoLimite);
     }
 
     // Se a sessão caiu de novo mesmo depois do retry, não manda o texto

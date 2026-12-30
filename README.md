@@ -23,6 +23,19 @@ Landing page (Lovable)
 
 O mesmo `WORKER_SECRET` autentica os dois sentidos da comunicação.
 
+## Pedido e retorno
+
+`POST /consulta-cpf` recebe `consulta_id`, `cpf`, `telefone`, `valor_venda`,
+`valor_entrada`, os campos `pan_*` da moto e, opcionalmente, `entrada_maxima`,
+`passo_entrada` e `max_tentativas` (padrão 3, máximo 5).
+
+Quando o PAN não aprova na simulação, o robô sobe a entrada e tenta de novo até
+`entrada_maxima`. Sem esse campo há uma única tentativa. O preço nunca muda.
+
+O retorno leva `status`, `motivo` e um objeto `resultado` opcional (parcelas,
+seguros, entrada usada e o registro das tentativas). `reprovado` só sai quando
+o banco recusa; falha técnica ou aviso desconhecido sai como `erro`.
+
 ## Rodar local
 
 ```bash

@@ -25,6 +25,9 @@ app.post('/consulta-cpf', (req, res) => {
     pan_modelo_opcao,
     pan_versao_opcao,
     pan_ano_modelo,
+    entrada_maxima,
+    passo_entrada,
+    max_tentativas,
   } = req.body || {};
 
   if (!consulta_id || !cpf) {
@@ -39,6 +42,9 @@ app.post('/consulta-cpf', (req, res) => {
     modeloOpcao: pan_modelo_opcao,
     versaoOpcao: pan_versao_opcao,
     anoModelo: pan_ano_modelo,
+    entradaMaxima: entrada_maxima,
+    passoEntrada: passo_entrada,
+    maxTentativas: max_tentativas,
   };
 
   const posicao = enfileirarConsulta(consulta_id, cpf, dados);
