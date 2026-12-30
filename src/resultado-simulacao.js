@@ -91,14 +91,17 @@ export function montarMotivo({ numero, parcelas, valorVenda, valorEntrada, detal
   const brl = (v) =>
     Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const opcoes = parcelas.map((p) => `${p.prazo}x de R$ ${p.parcela}`).join(' ou ');
-  let motivo = `Aprovado no PAN (proposta ${numero}): ${opcoes}. Venda R$ ${brl(valorVenda)}, entrada R$ ${brl(valorEntrada)}.`;
+  // Regra da loja: o SDR passa a parcela do PAN com tudo que já vem incluso e
+  // avisa que dá para reduzir na hora de passar a ficha.
+  const reduzir = 'Na hora de passar a ficha há a possibilidade de diminuir a parcela tirando os seguros.';
+  let motivo = `Aprovado no PAN (proposta ${numero}): ${opcoes}, venda R$ ${brl(valorVenda)}, entrada R$ ${brl(valorEntrada)}.`;
   if (!detalhes) {
-    return `${motivo} Não consegui ler os seguros: confira no PAN antes de informar a parcela.`;
+    return `${motivo} Não consegui ler os seguros inclusos: confira no PAN. ${reduzir}`;
   }
   if (detalhes.vencimento) motivo += ` 1º vencimento ${detalhes.vencimento}.`;
   if (detalhes.seguros.length) {
     const lista = detalhes.seguros.map((s) => `${s.nome} R$ ${s.valor}`).join('; ');
-    motivo += ` ATENÇÃO: a parcela inclui seguros opcionais (${lista}).`;
+    motivo += ` A parcela já vem com seguros inclusos (${lista}). ${reduzir}`;
   }
   return motivo;
 }
