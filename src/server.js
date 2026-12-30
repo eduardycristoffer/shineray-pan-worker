@@ -1,5 +1,5 @@
 import express from 'express';
-import { enfileirarConsulta, tamanhoFila, segundosNaConsultaAtual } from './queue.js';
+import { encerrar, enfileirarConsulta, estaEncerrando, situacao } from './queue.js';
 
 const PORT = process.env.PORT || 3000;
 const WORKER_SECRET = process.env.WORKER_SECRET;
@@ -7,7 +7,7 @@ const WORKER_SECRET = process.env.WORKER_SECRET;
 const app = express();
 app.use(express.json());
 
-app.get('/health', (_req, res) => res.json({ ok: true, fila: tamanhoFila(), consulta_atual_ha_s: segundosNaConsultaAtual() }));
+app.get('/health', (_req, res) => res.json({ ok: true, ...situacao() }));
 
 app.post('/consulta-cpf', (req, res) => {
   const auth = req.headers.authorization || '';
@@ -47,10 +47,18 @@ app.post('/consulta-cpf', (req, res) => {
     maxTentativas: max_tentativas,
   };
 
-  const posicao = enfileirarConsulta(consulta_id, cpf, dados);
-  res.status(202).json({ accepted: true, consulta_id, posicao_na_fila: posicao });
+  if (estaEncerrando()) return res.status(503).json({ error: 'reiniciando, envie de novo' });
+
+  const { posicao, estimativa_s, repetida } = enfileirarConsulta(consulta_id, cpf, dados);
+  res.status(202).json({ accepted: true, consulta_id, posicao_na_fila: posicao, estimativa_s, repetida });
 });
 
 app.listen(PORT, () => {
   console.log(`[server] shineray-pan-worker ouvindo na porta ${PORT}`);
+});
+
+process.once('SIGTERM', async () => {
+  console.log('[server] encerrando: devolvendo as consultas pendentes');
+  await encerrar().catch((e) => console.error(`[server] falha ao encerrar: ${e.message}`));
+  process.exit(0);
 });
