@@ -41,9 +41,27 @@ A `entrada` do resultado não é a digitada: é o preço menos o valor liberado 
 banco ("Financiado" no card da oferta), nunca negativa. Zero é "sem entrada".
 Vem `null` quando o valor liberado não pôde ser lido, e aí não se promete nada.
 
+## Motrix (segundo banco)
+
+O mesmo pedido roda no PAN e no Motrix ao mesmo tempo, cada um com navegador,
+login, fila e pausa próprios. O Motrix só entra com `MOTRIX_USERNAME` e
+`MOTRIX_PASSWORD` cadastrados e quando o pedido traz `motrix_modelo` e
+`motrix_versao` (opcionais: `motrix_marca`, padrão SHINERAY, e
+`motrix_ano_modelo`, padrão o ano do PAN). A resposta 202 diz em `bancos` quem
+foi acionado.
+
+O Motrix não financia acima do "Valor de mercado" que mostra na tela, e responde
+"Não há oferta de crédito" mesmo para cliente aprovado. Por isso a entrada parte
+de preço menos valor de mercado, quando a pedida é menor. O robô para no passo 2
+do portal e nunca confirma proposta.
+
+O retorno vai para `MOTRIX_CALLBACK_URL`, com `banco: "motrix"`.
+
+`npm test` roda os dois bancos contra portais falsos, sem rede.
+
 ## Fila, sessão e tempos
 
-- Uma consulta por vez, na ordem de chegada, porque a conta no PAN é uma só.
+- Uma consulta por vez em cada banco, na ordem de chegada, porque a conta é uma só.
 - Consultas em sequência reaproveitam o mesmo login (parado há menos de
   `SESSAO_OCIOSA_MS`, 10 min, e com menos de `SESSAO_MAXIMA_MS`, 30 min).
   `SESSAO_OCIOSA_MS=0` volta a um login por consulta.
@@ -82,6 +100,7 @@ segundos depois, via callback.
 1. Repositório: `eduardycristoffer/shineray-pan-worker` (já conectado).
 2. Em **Variables** no Railway, preencher:
    - `PAN_USERNAME`, `PAN_PASSWORD`
+   - `MOTRIX_USERNAME`, `MOTRIX_PASSWORD`, `MOTRIX_CALLBACK_URL`
    - `LOVABLE_CALLBACK_URL` (endpoint que o Lovable vai criar)
    - `WORKER_SECRET`
 3. Gerar domínio público (Settings → Networking → Generate Domain) e usar

@@ -33,7 +33,7 @@ const TEXTO_DE_RECUSA =
  * cliente na landing page. Recusa de crédito de verdade (com o texto do
  * banco) não passa por aqui, continua com o motivo real do banco.
  */
-function erroGenerico(detalheInterno) {
+export function erroGenerico(detalheInterno) {
   console.error(`[worker] erro técnico (detalhe interno): ${detalheInterno}`);
   return {
     status: 'erro',
@@ -42,7 +42,7 @@ function erroGenerico(detalheInterno) {
 }
 
 /** Celular como o PAN aceita: DDD + 9 dígitos, sem o 55 que vem do WhatsApp. */
-function celularParaPan(telefone) {
+export function celularParaPan(telefone) {
   let n = String(telefone || '').replace(/\D/g, '');
   if (n.length >= 12 && n.startsWith('55')) n = n.slice(2);
   // O WhatsApp entrega muitos celulares antigos sem o nono dígito.
@@ -82,7 +82,7 @@ async function preencherValor(campo, valor, nome) {
   throw new Error(`o campo "${nome}" não aceitou o valor ${alvo}`);
 }
 
-function maskCpf(cpf) {
+export function maskCpf(cpf) {
   return cpf ? `${cpf.slice(0, 3)}.***.***-**` : 'cpf-vazio';
 }
 

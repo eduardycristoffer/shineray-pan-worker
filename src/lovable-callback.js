@@ -14,19 +14,36 @@ if (!LOVABLE_CALLBACK_URL) {
  * Nunca loga o CPF completo — a mensagem de erro/motivo pode conter o
  * texto da tela, mas nunca o valor digitado no campo de CPF.
  */
-export async function updateConsulta(consultaId, { status, motivo, resultado }) {
+export async function updateConsulta(consultaId, retorno) {
   if (!LOVABLE_CALLBACK_URL) {
     throw new Error('LOVABLE_CALLBACK_URL não configurada — não há pra onde mandar o resultado.');
   }
 
-  const resp = await fetch(LOVABLE_CALLBACK_URL, {
+  await enviar(LOVABLE_CALLBACK_URL, consultaId, retorno);
+}
+
+/**
+ * O Motrix tem endereço próprio. A linha da consulta guarda um resultado só:
+ * mandar o Motrix para o callback do PAN apagaria a resposta do PAN.
+ */
+export async function updateConsultaMotrix(consultaId, retorno) {
+  const url = process.env.MOTRIX_CALLBACK_URL;
+  if (!url) {
+    console.warn(`[callback] MOTRIX_CALLBACK_URL não configurada: consulta ${consultaId} ficou só no log`);
+    return;
+  }
+  await enviar(url, consultaId, { ...retorno, banco: 'motrix' });
+}
+
+async function enviar(url, consultaId, { status, motivo, resultado, banco }) {
+  const resp = await fetch(url, {
     method: 'POST',
     signal: AbortSignal.timeout(15000),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${PAN_WORKER_SECRET}`,
     },
-    body: JSON.stringify({ consulta_id: consultaId, status, motivo: motivo ?? '', resultado }),
+    body: JSON.stringify({ consulta_id: consultaId, status, motivo: motivo ?? '', resultado, banco }),
   });
 
   if (!resp.ok) {
