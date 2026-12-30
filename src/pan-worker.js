@@ -197,7 +197,10 @@ async function preencherSimulacaoCompleta(page, dados) {
   console.log(`[worker] clicou Simular, aguardando resultado final`);
 
   // Resultado final: popup "Proposta recusada" (mesma classe de modal) =
-  // reprovado; nenhum popup dentro do timeout = aprovado.
+  // reprovado. A ausência do popup NÃO prova aprovação (clique que não
+  // pegou, campo inválido ou portal lento dão o mesmo silêncio), então o
+  // timeout vira erro e o lead segue para atendimento humano. Só voltar a
+  // devolver 'aprovado' com um sinal positivo da tela de ofertas.
   const modalSelector = '.pan-mahoe-modal__container';
   try {
     const modal = await page.waitForSelector(modalSelector, { state: 'visible', timeout: RESULT_TIMEOUT_MS });
@@ -207,7 +210,9 @@ async function preencherSimulacaoCompleta(page, dados) {
     }
     return { status: 'reprovado', motivo: texto || 'Proposta recusada (texto não capturado)' };
   } catch {
-    return { status: 'aprovado', motivo: null };
+    return erroGenerico(
+      `simulação sem recusa e sem confirmação de aprovação em ${RESULT_TIMEOUT_MS}ms — URL atual: ${page.url()}`,
+    );
   }
 }
 
