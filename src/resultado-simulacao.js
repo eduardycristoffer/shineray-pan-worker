@@ -86,6 +86,24 @@ export async function lerDetalhesDaProposta(page, numero) {
   return interpretarDetalhes(await corpo.innerText());
 }
 
+const paraNumero = (texto) =>
+  texto == null ? null : Number(String(texto).replace(/\./g, '').replace(',', '.'));
+
+/** Dados estruturados da aprovação, para o Lovable e o Rafael. Sem CPF nem nome. */
+export function montarResultado({ numero, parcelas, valorVenda, valorEntrada, detalhes }) {
+  // null = não deu para ler os seguros; não afirmar nem que tem nem que não tem.
+  const comSeguros = detalhes ? detalhes.seguros.length > 0 : null;
+  return {
+    proposta: numero,
+    preco: Number(valorVenda),
+    entrada: Number(valorEntrada),
+    parcelas: parcelas.map((p) => ({ prazo: p.prazo, valor: paraNumero(p.parcela), com_seguros: comSeguros })),
+    seguros: detalhes ? detalhes.seguros.map((s) => ({ nome: s.nome, valor: paraNumero(s.valor) })) : null,
+    primeiro_vencimento: detalhes?.vencimento ?? null,
+    total_financiado: paraNumero(detalhes?.totalFinanciado),
+  };
+}
+
 /** Texto interno (CRM) da aprovação. Não leva CPF nem nome. */
 export function montarMotivo({ numero, parcelas, valorVenda, valorEntrada, detalhes }) {
   const brl = (v) =>

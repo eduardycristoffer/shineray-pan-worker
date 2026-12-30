@@ -14,7 +14,7 @@ if (!LOVABLE_CALLBACK_URL) {
  * Nunca loga o CPF completo — a mensagem de erro/motivo pode conter o
  * texto da tela, mas nunca o valor digitado no campo de CPF.
  */
-export async function updateConsulta(consultaId, { status, motivo }) {
+export async function updateConsulta(consultaId, { status, motivo, resultado }) {
   if (!LOVABLE_CALLBACK_URL) {
     throw new Error('LOVABLE_CALLBACK_URL não configurada — não há pra onde mandar o resultado.');
   }
@@ -26,7 +26,7 @@ export async function updateConsulta(consultaId, { status, motivo }) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${PAN_WORKER_SECRET}`,
     },
-    body: JSON.stringify({ consulta_id: consultaId, status, motivo: motivo ?? '' }),
+    body: JSON.stringify({ consulta_id: consultaId, status, motivo: motivo ?? '', resultado }),
   });
 
   if (!resp.ok) {
