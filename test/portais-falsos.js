@@ -44,6 +44,8 @@ function passo2(cpf) {
       const s = el('<mat-select style="display:inline-block;width:90px;height:20px" name="' + nome + '" aria-disabled="' + (i > 1) + '">' + (i ? '' : 'Novo') + '</mat-select>');
       s.onclick = () => {
         if (s.getAttribute('aria-disabled') === 'true') return;
+        // Como no portal: liberada antes de as opções chegarem, o clique não abre nada.
+        if (i) { s.liberada ??= Date.now(); if (Date.now() - s.liberada < 300) return; }
         const painel = el('<div role="listbox">' + ops.map((o) => '<div role="option">' + o + '</div>').join('') + '</div>');
         painel.onclick = (e) => { s.textContent = e.target.textContent; painel.remove(); setTimeout(() => {
           selects[i + 1]?.setAttribute('aria-disabled', 'false');
