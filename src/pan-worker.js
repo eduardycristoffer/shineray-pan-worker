@@ -39,6 +39,47 @@ function erroGenerico(detalheInterno) {
   };
 }
 
+/** Celular como o PAN aceita: DDD + 9 dígitos, sem o 55 que vem do WhatsApp. */
+function celularParaPan(telefone) {
+  let n = String(telefone || '').replace(/\D/g, '');
+  if (n.length >= 12 && n.startsWith('55')) n = n.slice(2);
+  // O WhatsApp entrega muitos celulares antigos sem o nono dígito.
+  if (n.length === 10 && /[6-9]/.test(n[2])) n = `${n.slice(0, 2)}9${n.slice(2)}`;
+  return n.length === 11 && n[2] === '9' ? n : null;
+}
+
+// Cada campo do PAN é um componente com um <input> dentro, e os dois têm o mesmo
+// placeholder. O seletor precisa apontar só para o <input>.
+const campoDaMoto = (page, placeholder) => page.locator(`input[placeholder="${placeholder}"]`);
+
+// O card de uma oferta anterior também tem venda e entrada: fica de fora.
+const campoDeValor = (page, ...atributos) =>
+  page
+    .locator(
+      `xpath=//input[(${atributos.join(' or ')}) and not(ancestor::*[contains(@class,"vehicle-offer")])]`,
+    )
+    .first();
+
+async function limparEDigitar(campo, texto) {
+  await campo.click();
+  await campo.press('Control+A');
+  await campo.press('Backspace');
+  await campo.pressSequentially(texto, { delay: delayDigitacao() });
+}
+
+/** Escreve um valor em reais e confere na tela. Nunca simula com número errado. */
+async function preencherValor(campo, valor, nome) {
+  const alvo = Math.round(Number(valor));
+  // A máscara pode contar reais ou centavos.
+  for (const digitos of [String(alvo), `${alvo}00`]) {
+    await limparEDigitar(campo, digitos);
+    const escrito = await campo.inputValue();
+    console.log(`[worker] campo "${nome}" após digitar: "${escrito}"`);
+    if (Number(escrito.replace(/[^\d,]/g, '').replace(',', '.')) === alvo) return;
+  }
+  throw new Error(`o campo "${nome}" não aceitou o valor ${alvo}`);
+}
+
 function maskCpf(cpf) {
   return cpf ? `${cpf.slice(0, 3)}.***.***-**` : 'cpf-vazio';
 }
@@ -158,26 +199,26 @@ async function preencherSimulacaoCompleta(page, dados) {
   }
 
   // Sem celular o PAN mantém marca, modelo e o botão Simular desabilitados.
-  if (!telefone) {
-    return erroGenerico('consulta sem telefone — o PAN não libera a simulação sem celular');
+  const celular = celularParaPan(telefone);
+  if (!celular) {
+    return erroGenerico('consulta sem celular com DDD — o PAN não libera a simulação sem celular');
   }
 
   console.log(`[worker] etapa 2 — preenchendo simulação completa (modelo busca: "${modeloBusca}")`);
 
-  // Telefone — inputid confirmado no HTML real; getByPlaceholder batia em
-  // 2 elementos (o wrapper <mahoe-input> e o <input> real dentro dele).
+  // Telefone — inputid confirmado no HTML real (o componente repete o atributo).
   const campoTelefone = page.locator('input[inputid="cellNumber"]');
-  await campoTelefone.click();
-  await campoTelefone.pressSequentially(String(telefone), { delay: delayDigitacao() });
+  await limparEDigitar(campoTelefone, celular);
+  await campoTelefone.press('Tab'); // o PAN só libera a moto depois de validar o número
 
-  // Marca — sempre Shineray, único fabricante desse dealer.
-  await page.getByPlaceholder('Marca').click();
+  // Marca — sempre Shineray, único fabricante desse dealer. Os campos da moto
+  // vêm desabilitados e o clique espera cada um liberar.
+  await limparEDigitar(campoDaMoto(page, 'Marca'), 'SHINERAY');
   await page.getByRole('option', { name: 'SHINERAY', exact: true }).click();
 
   // Modelo
-  const campoModelo = page.getByPlaceholder('Procure por modelo...');
-  await campoModelo.click();
-  await campoModelo.pressSequentially(modeloBusca, { delay: delayDigitacao() });
+  const campoModelo = campoDaMoto(page, 'Procure por modelo...');
+  await limparEDigitar(campoModelo, modeloBusca);
   const opcaoModelo = modeloOpcao
     ? page.getByRole('option', { name: modeloOpcao, exact: true }).first()
     : page.getByRole('option', { name: modeloBusca }).first();
@@ -187,7 +228,7 @@ async function preencherSimulacaoCompleta(page, dados) {
 
   // Ano — campo de input com dropdown de opções fixas (não precisa digitar).
   if (anoModelo) {
-    await page.getByPlaceholder('Ano').click();
+    await campoDaMoto(page, 'Ano').click();
     await page.getByRole('option', { name: String(anoModelo), exact: true }).first().click();
   }
 
@@ -200,7 +241,7 @@ async function preencherSimulacaoCompleta(page, dados) {
 
   // Versão — costuma abrir logo depois do ano/0km; se só existe uma opção
   // pro modelo escolhido, ela pode já vir selecionada sozinha.
-  const campoVersao = page.getByPlaceholder('Procure por versão...');
+  const campoVersao = campoDaMoto(page, 'Procure por versão...');
   const versaoApareceu = await campoVersao.isVisible({ timeout: 8000 }).catch(() => false);
   if (versaoApareceu) {
     await campoVersao.click();
@@ -212,19 +253,17 @@ async function preencherSimulacaoCompleta(page, dados) {
     console.log(`[worker] versão selecionada: ${versaoOpcao || '(primeira opção disponível)'}`);
   }
 
-  // Valor de venda / entrada — atributos próprios confirmados no HTML real
-  // (inputid="value" e inputid="requestedEntry"), campos com máscara de moeda.
-  const campoVenda = page.locator('input[inputid="value"]');
-  await campoVenda.click();
-  await campoVenda.pressSequentially(String(Math.round(Number(valorVenda))), { delay: delayDigitacao() });
-  const valorVendaDigitado = await campoVenda.inputValue().catch(() => null);
-  console.log(`[worker] campo "Valor de venda" após digitar: "${valorVendaDigitado}"`);
-
-  const campoEntrada = page.locator('input[inputid="requestedEntry"]');
-  await campoEntrada.click();
-  await campoEntrada.pressSequentially(String(Math.round(Number(valorEntrada))), { delay: delayDigitacao() });
-  const valorEntradaDigitado = await campoEntrada.inputValue().catch(() => null);
-  console.log(`[worker] campo "Valor de entrada" após digitar: "${valorEntradaDigitado}"`);
+  // Valor de venda / entrada. O PAN pode trazê-los preenchidos.
+  await preencherValor(
+    campoDeValor(page, '@inputid="value"', '@inputid="saleValue"', '@id="saleValue"'),
+    valorVenda,
+    'Valor de venda',
+  );
+  await preencherValor(
+    campoDeValor(page, '@inputid="requestedEntry"', '@id="requestedEntry"'),
+    valorEntrada,
+    'Valor de entrada',
+  );
 
   // Fotografa as ofertas que já existiam para não confundir com a nova.
   const ofertasAnteriores = await numerosDeOfertas(page);
