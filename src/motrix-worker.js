@@ -69,16 +69,33 @@ const digitarValor = (campo, valor, nome) =>
 const digitarNumeros = (campo, numeros, nome) =>
   digitar(campo, numeros, (v) => v.replace(/\D/g, '') === numeros, nome);
 
-/** Cada lista só libera depois que a anterior foi escolhida. */
+/**
+ * Cada lista só libera depois que a anterior foi escolhida. O portal libera a
+ * lista ANTES de as opções chegarem, e nesse intervalo o clique não abre nada
+ * (visto em 30/12/2026): clicar de novo até as opções aparecerem.
+ */
 async function escolher(page, nome, opcao) {
   const lista = page.locator(`${DIALOGO} mat-select[name="${nome}"]`);
+  const opcoes = page.getByRole('option');
   await page
     .locator(`${DIALOGO} mat-select[name="${nome}"][aria-disabled="false"]`)
     .waitFor({ state: 'visible', timeout: 15000 });
   if ((await lista.innerText()).trim() === opcao) return;
-  await lista.click();
-  await page.getByRole('option', { name: opcao, exact: true }).first().click({ timeout: 15000 });
-  await page.getByRole('option').first().waitFor({ state: 'hidden', timeout: 5000 });
+
+  const limite = Date.now() + 20000;
+  let abriu = false;
+  while (!abriu && Date.now() < limite) {
+    // Se a lista abriu tarde, ela mesma cobre o campo e este clique falha: tudo bem.
+    await lista.click({ timeout: 1000 }).catch(() => {});
+    abriu = await opcoes.first().waitFor({ state: 'visible', timeout: 400 }).then(() => true, () => false);
+  }
+  if (!abriu) throw new Error(`a lista ${nome} não abriu`);
+
+  const alvo = page.getByRole('option', { name: opcao, exact: true }).first();
+  await alvo.click({ timeout: 5000 }).catch(() => {
+    throw new Error(`a lista ${nome} não tem a opção "${opcao}"`);
+  });
+  await opcoes.first().waitFor({ state: 'hidden', timeout: 5000 });
 }
 
 async function validarCliente(page, cpf, celular) {
