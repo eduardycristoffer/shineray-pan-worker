@@ -3,6 +3,7 @@ import { updateConsulta } from './lovable-callback.js';
 import {
   aguardarOfertaNova,
   lerDetalhesDaProposta,
+  lerValorLiberado,
   lerParcelas,
   montarMotivo,
   montarResultado,
@@ -310,6 +311,10 @@ async function preencherSimulacaoCompleta(page, dados) {
     };
   }
 
+  // Lido no card antes de abrir os detalhes, que trocam de tela.
+  const liberado = await lerValorLiberado(page, numero).catch(() => null);
+  console.log(`[worker] oferta ${numero}: valor liberado ${liberado ?? 'não lido'}`);
+
   let detalhes = null;
   try {
     detalhes = await lerDetalhesDaProposta(page, numero);
@@ -317,7 +322,7 @@ async function preencherSimulacaoCompleta(page, dados) {
     console.log(`[worker] aviso: aprovado, mas não li despesas/seguros (${e.message.split('\n')[0]})`);
   }
 
-  const aprovacao = { numero, parcelas: aprovadas, valorVenda, valorEntrada, detalhes };
+  const aprovacao = { numero, parcelas: aprovadas, valorVenda, valorEntrada, liberado, detalhes };
   return {
     status: 'aprovado',
     motivo: montarMotivo(aprovacao),
@@ -344,7 +349,7 @@ async function simular(page, cpf, dados, prazoLimite) {
   const pedida = Number(entradas[0]);
   const usada = tentativas.at(-1).entrada;
   let { motivo } = resultado;
-  if (resultado.status === 'aprovado' && usada > pedida) {
+  if (resultado.status === 'aprovado' && usada > pedida && resultado.resultado.entrada !== 0) {
     motivo += ` Para aprovar, a entrada precisou subir de R$ ${pedida} para R$ ${usada}.`;
   }
   console.log(

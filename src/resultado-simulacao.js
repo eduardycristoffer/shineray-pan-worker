@@ -57,6 +57,26 @@ export async function lerParcelas(page, numero) {
     );
 }
 
+/**
+ * "Financiado: R$ X" do card é o valor que o banco liberou para a moto, sem
+ * seguros nem tarifas. É ele que diz se há entrada, não o que foi digitado.
+ */
+export async function lerValorLiberado(page, numero) {
+  // O PAN mostra dois cards com o mesmo número; só um traz o valor.
+  for (const texto of await cardDaOferta(page, numero).allInnerTexts()) {
+    const achado = texto.replace(/\s+/g, ' ').match(/Financiado:\s*R\$\s*([\d.]+(?:,\d{2})?)/i);
+    if (achado) return paraNumero(achado[1]);
+  }
+  return null;
+}
+
+/** Entrada que o cliente precisa dar: o que o banco não liberou do preço da moto. */
+export function entradaReal(valorVenda, liberado) {
+  if (liberado == null) return null;
+  const falta = Number(valorVenda) - liberado;
+  return falta < 1 ? 0 : Math.round(falta * 100) / 100;
+}
+
 export function interpretarDetalhes(texto) {
   const um = (re) => texto.match(re)?.[1] ?? null;
   const seguros = [
@@ -90,13 +110,16 @@ const paraNumero = (texto) =>
   texto == null ? null : Number(String(texto).replace(/\./g, '').replace(',', '.'));
 
 /** Dados estruturados da aprovação, para o Lovable e o Rafael. Sem CPF nem nome. */
-export function montarResultado({ numero, parcelas, valorVenda, valorEntrada, detalhes }) {
+export function montarResultado({ numero, parcelas, valorVenda, valorEntrada, liberado, detalhes }) {
   // null = não deu para ler os seguros; não afirmar nem que tem nem que não tem.
   const comSeguros = detalhes ? detalhes.seguros.length > 0 : null;
   return {
     proposta: numero,
     preco: Number(valorVenda),
-    entrada: Number(valorEntrada),
+    // null = não deu para ler o valor liberado; não afirmar que é sem entrada.
+    entrada: entradaReal(valorVenda, liberado),
+    entrada_informada: Number(valorEntrada),
+    valor_liberado: liberado ?? null,
     parcelas: parcelas.map((p) => ({ prazo: p.prazo, valor: paraNumero(p.parcela), com_seguros: comSeguros })),
     seguros: detalhes ? detalhes.seguros.map((s) => ({ nome: s.nome, valor: paraNumero(s.valor) })) : null,
     primeiro_vencimento: detalhes?.vencimento ?? null,
@@ -105,14 +128,19 @@ export function montarResultado({ numero, parcelas, valorVenda, valorEntrada, de
 }
 
 /** Texto interno (CRM) da aprovação. Não leva CPF nem nome. */
-export function montarMotivo({ numero, parcelas, valorVenda, valorEntrada, detalhes }) {
+export function montarMotivo({ numero, parcelas, valorVenda, liberado, detalhes }) {
   const brl = (v) =>
     Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const opcoes = parcelas.map((p) => `${p.prazo}x de R$ ${p.parcela}`).join(' ou ');
   // Regra da loja: o SDR passa a parcela do PAN com tudo que já vem incluso e
   // avisa que dá para reduzir na hora de passar a ficha.
   const reduzir = 'Na hora de passar a ficha há a possibilidade de diminuir a parcela tirando os seguros.';
-  let motivo = `Aprovado no PAN (proposta ${numero}): ${opcoes}, venda R$ ${brl(valorVenda)}, entrada R$ ${brl(valorEntrada)}.`;
+  const entrada = entradaReal(valorVenda, liberado);
+  const condicao =
+    entrada === null
+      ? 'não consegui ler o valor liberado (confira a entrada no PAN antes de falar em sem entrada)'
+      : `valor liberado R$ ${brl(liberado)}, ${entrada ? `entrada de R$ ${brl(entrada)}` : 'sem entrada'}`;
+  let motivo = `Aprovado no PAN (proposta ${numero}): ${opcoes}, venda R$ ${brl(valorVenda)}, ${condicao}.`;
   if (!detalhes) {
     return `${motivo} Não consegui ler os seguros inclusos: confira no PAN. ${reduzir}`;
   }
