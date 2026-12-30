@@ -13,8 +13,6 @@ const SESSAO_MAXIMA_MS = Number(process.env.SESSAO_MAXIMA_MS ?? 30 * 60_000);
 const TEXTO_DE_LOGIN_RECUSADO =
   /usu[áa]rio ou senha inv[áa]lid|(usu[áa]rio|conta|acesso) (est[áa] )?bloquead/i;
 
-let sessao = null;
-
 export class FalhaDeLogin extends Error {
   constructor(mensagem, { recusado = false } = {}) {
     super(mensagem);
@@ -80,73 +78,85 @@ export async function fazerLogin(page) {
   }
 }
 
-async function abrirSessao(tempos) {
-  let inicio = Date.now();
-  const browser = await chromium.launch({
-    headless: true,
-    args: ['--disable-blink-features=AutomationControlled'],
-    // Num deploy a fila decide quando fechar; sem isso o Playwright mata o
-    // navegador no SIGTERM, no meio da consulta em andamento.
-    handleSIGTERM: false,
-  });
-  tempos.navegador = Date.now() - inicio;
-  try {
-    const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
-    const page = await context.newPage();
-    inicio = Date.now();
-    await fazerLogin(page);
-    tempos.login = Date.now() - inicio;
-    return { browser, page, criadaEm: Date.now(), usadaEm: Date.now(), ociosa: null };
-  } catch (e) {
-    browser.close().catch(() => {});
-    throw e;
-  }
-}
+/** Navegador logado de UM banco. Cada banco tem o seu, com cookies separados. */
+export function criarSessao({ login, viewport }) {
+  let sessao = null;
 
-export function invalidarSessao() {
-  const atual = sessao;
-  sessao = null;
-  if (!atual) return;
-  clearTimeout(atual.ociosa);
-  // Sem await: o close() também pode pendurar e não deve segurar a fila.
-  atual.browser.close().catch(() => {});
-}
-
-function podeAproveitar() {
-  if (!sessao || !sessao.browser.isConnected()) return false;
-  const agora = Date.now();
-  return agora - sessao.usadaEm < SESSAO_OCIOSA_MS && agora - sessao.criadaEm < SESSAO_MAXIMA_MS;
-}
-
-/**
- * Entrega uma página logada. Consulta isolada (a maioria) abre navegador e
- * login novos. Em rajada, reaproveita a mesma sessão: é mais rápido e faz
- * o PAN receber um login, e não um por cliente.
- */
-export async function comPaginaAutenticada(fn, tempos = {}) {
-  const reaproveitada = podeAproveitar();
-  if (!reaproveitada) {
-    invalidarSessao();
-    sessao = await abrirSessao(tempos);
-  }
-  const atual = sessao;
-  clearTimeout(atual.ociosa);
-  // Fechar o navegador faz as chamadas pendentes falharem, em vez de
-  // deixar um Chromium vivo para sempre quando algo trava.
-  const limite = setTimeout(() => atual.browser.close().catch(() => {}), SESSAO_TIMEOUT_MS);
-  try {
-    const resultado = await fn(atual.page, reaproveitada);
-    atual.usadaEm = Date.now();
-    return resultado;
-  } catch (e) {
-    // Tela em estado desconhecido: a próxima consulta começa do zero.
-    if (sessao === atual) invalidarSessao();
-    throw e;
-  } finally {
-    clearTimeout(limite);
-    if (sessao === atual) {
-      atual.ociosa = setTimeout(invalidarSessao, SESSAO_OCIOSA_MS);
-      atual.ociosa.unref?.();
+  async function abrirSessao(tempos) {
+    let inicio = Date.now();
+    const browser = await chromium.launch({
+      headless: true,
+      args: ['--disable-blink-features=AutomationControlled'],
+      // Num deploy a fila decide quando fechar; sem isso o Playwright mata o
+      // navegador no SIGTERM, no meio da consulta em andamento.
+      handleSIGTERM: false,
+    });
+    tempos.navegador = Date.now() - inicio;
+    try {
+      const context = await browser.newContext({ viewport });
+      const page = await context.newPage();
+      inicio = Date.now();
+      await login(page);
+      tempos.login = Date.now() - inicio;
+      return { browser, page, criadaEm: Date.now(), usadaEm: Date.now(), ociosa: null };
+    } catch (e) {
+      browser.close().catch(() => {});
+      throw e;
     }
   }
+
+  function invalidarSessao() {
+    const atual = sessao;
+    sessao = null;
+    if (!atual) return;
+    clearTimeout(atual.ociosa);
+    // Sem await: o close() também pode pendurar e não deve segurar a fila.
+    atual.browser.close().catch(() => {});
+  }
+
+  function podeAproveitar() {
+    if (!sessao || !sessao.browser.isConnected()) return false;
+    const agora = Date.now();
+    return agora - sessao.usadaEm < SESSAO_OCIOSA_MS && agora - sessao.criadaEm < SESSAO_MAXIMA_MS;
+  }
+
+  /**
+   * Entrega uma página logada. Consulta isolada (a maioria) abre navegador e
+   * login novos. Em rajada, reaproveita a mesma sessão: é mais rápido e faz
+   * o banco receber um login, e não um por cliente.
+   */
+  async function comPaginaAutenticada(fn, tempos = {}) {
+    const reaproveitada = podeAproveitar();
+    if (!reaproveitada) {
+      invalidarSessao();
+      sessao = await abrirSessao(tempos);
+    }
+    const atual = sessao;
+    clearTimeout(atual.ociosa);
+    // Fechar o navegador faz as chamadas pendentes falharem, em vez de
+    // deixar um Chromium vivo para sempre quando algo trava.
+    const limite = setTimeout(() => atual.browser.close().catch(() => {}), SESSAO_TIMEOUT_MS);
+    try {
+      const resultado = await fn(atual.page, reaproveitada);
+      atual.usadaEm = Date.now();
+      return resultado;
+    } catch (e) {
+      // Tela em estado desconhecido: a próxima consulta começa do zero.
+      if (sessao === atual) invalidarSessao();
+      throw e;
+    } finally {
+      clearTimeout(limite);
+      if (sessao === atual) {
+        atual.ociosa = setTimeout(invalidarSessao, SESSAO_OCIOSA_MS);
+        atual.ociosa.unref?.();
+      }
+    }
+  }
+
+  return { comPaginaAutenticada, invalidarSessao };
 }
+
+export const { comPaginaAutenticada, invalidarSessao } = criarSessao({
+  login: fazerLogin,
+  viewport: { width: 1366, height: 768 },
+});
