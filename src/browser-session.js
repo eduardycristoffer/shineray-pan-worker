@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 const PAN_LOGIN_URL = process.env.PAN_LOGIN_URL || 'https://veiculos.bancopan.com.br/login';
 const PAN_USERNAME = process.env.PAN_USERNAME;
 const PAN_PASSWORD = process.env.PAN_PASSWORD;
+const SESSAO_TIMEOUT_MS = Number(process.env.SESSAO_TIMEOUT_MS || 230000);
 
 /**
  * O go!PAN usa o banner de cookies OneTrust, que fica por cima da página
@@ -60,6 +61,9 @@ export async function comPaginaAutenticada(fn) {
     headless: true,
     args: ['--disable-blink-features=AutomationControlled'],
   });
+  // Fechar o navegador faz as chamadas pendentes falharem, em vez de
+  // deixar um Chromium vivo para sempre quando algo trava.
+  const limite = setTimeout(() => browser.close().catch(() => {}), SESSAO_TIMEOUT_MS);
   try {
     const context = await browser.newContext({
       viewport: { width: 1366, height: 768 },
@@ -68,7 +72,9 @@ export async function comPaginaAutenticada(fn) {
     await fazerLogin(page);
     return await fn(page);
   } finally {
-    await browser.close().catch(() => {});
+    clearTimeout(limite);
+    // Sem await: o close() também pode pendurar e não deve segurar a fila.
+    browser.close().catch(() => {});
   }
 }
 

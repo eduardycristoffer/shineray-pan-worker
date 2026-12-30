@@ -1,5 +1,5 @@
 import express from 'express';
-import { enfileirarConsulta, tamanhoFila } from './queue.js';
+import { enfileirarConsulta, tamanhoFila, segundosNaConsultaAtual } from './queue.js';
 
 const PORT = process.env.PORT || 3000;
 const WORKER_SECRET = process.env.WORKER_SECRET;
@@ -7,7 +7,7 @@ const WORKER_SECRET = process.env.WORKER_SECRET;
 const app = express();
 app.use(express.json());
 
-app.get('/health', (_req, res) => res.json({ ok: true, fila: tamanhoFila() }));
+app.get('/health', (_req, res) => res.json({ ok: true, fila: tamanhoFila(), consulta_atual_ha_s: segundosNaConsultaAtual() }));
 
 app.post('/consulta-cpf', (req, res) => {
   const auth = req.headers.authorization || '';
