@@ -30,7 +30,8 @@ O mesmo `WORKER_SECRET` autentica os dois sentidos da comunicação.
 `passo_entrada` e `max_tentativas` (padrão 3, máximo 5).
 
 Quando o PAN não aprova na simulação, o robô sobe a entrada e tenta de novo até
-`entrada_maxima`. Sem esse campo há uma única tentativa. O preço nunca muda.
+`entrada_maxima`. Sem esse campo há uma única tentativa, exceto quando
+`valor_entrada` é 0: aí o robô testa 0, R$ 2.000 e R$ 4.000. O preço nunca muda.
 
 O retorno leva `status`, `motivo` e um objeto `resultado` opcional (parcelas,
 seguros, entrada e o registro das tentativas). `reprovado` só sai quando o banco

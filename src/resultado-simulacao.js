@@ -106,6 +106,23 @@ export async function lerDetalhesDaProposta(page, numero) {
   return interpretarDetalhes(await corpo.innerText());
 }
 
+/** Só para diagnóstico: por que os detalhes não abriram. Sem dado do cliente. */
+export async function diagnosticoDetalhes(page, erro) {
+  const limpa = (t) =>
+    String(t)
+      .replace(/\d{3}\.?\d{3}\.?\d{3}-?\d{2}/g, '***')
+      .replace(/\d{5,}/g, '#')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 160);
+  const textos = await page.locator('a.mahoe-link, button').allInnerTexts().catch(() => []);
+  return {
+    caminho: limpa(new URL(page.url()).pathname),
+    botoes: textos.map(limpa).filter((t) => t && t.length <= 30).slice(0, 20),
+    passos: String(erro.message).split('\n').map(limpa).filter(Boolean).slice(0, 10),
+  };
+}
+
 const paraNumero = (texto) =>
   texto == null ? null : Number(String(texto).replace(/\./g, '').replace(',', '.'));
 

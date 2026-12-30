@@ -2,6 +2,7 @@ import { comPaginaAutenticada, FalhaDeLogin, invalidarSessao } from './browser-s
 import { updateConsulta } from './lovable-callback.js';
 import {
   aguardarOfertaNova,
+  diagnosticoDetalhes,
   lerDetalhesDaProposta,
   lerValorLiberado,
   lerParcelas,
@@ -320,6 +321,8 @@ async function preencherSimulacaoCompleta(page, dados) {
     detalhes = await lerDetalhesDaProposta(page, numero);
   } catch (e) {
     console.log(`[worker] aviso: aprovado, mas não li despesas/seguros (${e.message.split('\n')[0]})`);
+    const tela = await diagnosticoDetalhes(page, e).catch(() => null);
+    if (tela) console.log(`[worker] tela dos detalhes: ${JSON.stringify(tela)}`);
   }
 
   const aprovacao = { numero, parcelas: aprovadas, valorVenda, valorEntrada, liberado, detalhes };

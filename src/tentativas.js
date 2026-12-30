@@ -5,6 +5,8 @@
  */
 const TENTATIVAS_PADRAO = 3;
 const TENTATIVAS_TETO = 5;
+// Cliente sem entrada (0) e loja sem teto definido: tenta 0, 2 mil e 4 mil.
+const SEM_ENTRADA = { maxima: 4000, passo: 2000 };
 
 /** Entradas que serão testadas, da pedida pelo cliente até o teto da loja. */
 export function planoDeEntradas({ valorVenda, valorEntrada, entradaMaxima, passoEntrada, maxTentativas } = {}) {
@@ -12,13 +14,16 @@ export function planoDeEntradas({ valorVenda, valorEntrada, entradaMaxima, passo
   const vazia = valorEntrada === undefined || valorEntrada === null || valorEntrada === '';
   const inicial = vazia ? NaN : Math.round(Number(valorEntrada));
   if (!(inicial >= 0)) return [valorEntrada];
-  const maxima = Math.min(Math.round(Number(entradaMaxima) || 0), Math.round(Number(valorVenda)) - 1);
+  const semTetoDaLoja = entradaMaxima === undefined || entradaMaxima === null || entradaMaxima === '';
+  const padrao = inicial === 0 && semTetoDaLoja ? SEM_ENTRADA : null;
+  const teto = padrao?.maxima ?? entradaMaxima;
+  const maxima = Math.min(Math.round(Number(teto) || 0), Math.round(Number(valorVenda)) - 1);
   const limite = Math.min(Math.max(Math.round(Number(maxTentativas)) || TENTATIVAS_PADRAO, 1), TENTATIVAS_TETO);
 
-  // Sem teto da loja não há nova tentativa: o robô não inventa entrada maior.
+  // Fora o caso sem entrada, sem teto da loja não há nova tentativa.
   if (!(maxima > inicial) || limite === 1) return [inicial];
 
-  const informado = Math.round(Number(passoEntrada));
+  const informado = Math.round(Number(padrao?.passo ?? passoEntrada));
   const passo = informado > 0 ? informado : Math.ceil((maxima - inicial) / (limite - 1));
   const entradas = [inicial];
   while (entradas.length < limite && entradas.at(-1) < maxima) {
