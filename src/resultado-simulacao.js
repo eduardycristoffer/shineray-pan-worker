@@ -1,0 +1,104 @@
+/**
+ * Leitura do resultado FINAL da simulação nas telas "Ofertas" e "Detalhes da
+ * proposta" do go!PAN (seletores conferidos no portal em 30/12/2026).
+ *
+ * Regra: só é aprovação quando uma oferta NOVA, criada por esta simulação,
+ * mostra o selo "Aprovado". Ofertas antigas do mesmo CPF continuam na tela e
+ * não podem contar.
+ */
+
+const CARD = 'mahoe-card.vehicle-offer';
+const OPCAO = '.vehicle-offer__value__select__option';
+
+/** Números (#123456) das ofertas que já estão na tela. */
+export async function numerosDeOfertas(page) {
+  return page.locator(CARD).evaluateAll((cards) =>
+    cards.map((c) => c.textContent.match(/#\s*(\d{6,})/)?.[1]).filter(Boolean),
+  );
+}
+
+/** Espera aparecer uma oferta nova, da versão pedida, já com os selos. */
+export async function aguardarOfertaNova(page, { anteriores, versao, timeout }) {
+  const handle = await page.waitForFunction(
+    ({ card, opcao, anteriores, versao }) => {
+      for (const el of document.querySelectorAll(card)) {
+        const texto = el.textContent.replace(/\s+/g, ' ');
+        const numero = texto.match(/#\s*(\d{6,})/)?.[1];
+        if (!numero || anteriores.includes(numero)) continue;
+        if (versao && !texto.includes(versao)) continue;
+        if (!el.querySelector(`${opcao} mahoe-badge[information]`)) continue;
+        return numero;
+      }
+      return null;
+    },
+    { card: CARD, opcao: OPCAO, anteriores, versao: versao || null },
+    { timeout },
+  );
+  return handle.jsonValue();
+}
+
+function cardDaOferta(page, numero) {
+  return page.locator(CARD).filter({ hasText: `#${numero}` });
+}
+
+/** Prazos ofertados no card, cada um com o selo do banco. */
+export async function lerParcelas(page, numero) {
+  return cardDaOferta(page, numero)
+    .locator(OPCAO)
+    .evaluateAll((opcoes) =>
+      opcoes.map((o) => {
+        const m = o.textContent.match(/(\d+)\s*x\s*R\$\s*([\d.]+,\d{2})/);
+        return {
+          prazo: m ? Number(m[1]) : null,
+          parcela: m ? m[2] : null,
+          selo: o.querySelector('mahoe-badge')?.getAttribute('information')?.trim() ?? '',
+        };
+      }),
+    );
+}
+
+export function interpretarDetalhes(texto) {
+  const um = (re) => texto.match(re)?.[1] ?? null;
+  const seguros = [
+    ...texto.matchAll(/^\s*((?:Super Proteção|Moto Assist|Seguro )[^\n]*)\n\s*R\$\s*([\d.]+,\d{2})/gm),
+  ]
+    .map(([, nome, valor]) => ({ nome: nome.trim(), valor }))
+    .filter((s) => s.valor !== '0,00');
+  return {
+    vencimento: um(/Vencimento da 1º parcela:\s*(\d{2}\/\d{2}\/\d{4})/),
+    totalFinanciado: um(/Total financiado\s*R\$\s*([\d.]+,\d{2})/),
+    seguros,
+  };
+}
+
+/**
+ * Abre "Visualizar proposta" (só leitura) e lê despesas e seguros.
+ * NUNCA clicar em "Prosseguir", "Salvar" ou "Enviar" nessa tela.
+ */
+export async function lerDetalhesDaProposta(page, numero) {
+  await cardDaOferta(page, numero)
+    .getByRole('button', { name: 'Visualizar proposta' })
+    .click({ timeout: 10000 });
+  await page.waitForURL(/detalhes-proposta/, { timeout: 15000 });
+  await page.locator('a.mahoe-link', { hasText: 'Despesas e tarifas' }).click({ timeout: 15000 });
+  const corpo = page.locator('form.proposal-details');
+  await corpo.getByText('Total financiado').waitFor({ timeout: 10000 });
+  return interpretarDetalhes(await corpo.innerText());
+}
+
+/** Texto interno (CRM) da aprovação. Não leva CPF nem nome. */
+export function montarMotivo({ numero, parcelas, valorVenda, valorEntrada, detalhes }) {
+  const brl = (v) =>
+    Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const opcoes = parcelas.map((p) => `${p.prazo}x de R$ ${p.parcela}`).join(' ou ');
+  let motivo = `Aprovado no PAN (proposta ${numero}): ${opcoes}. Venda R$ ${brl(valorVenda)}, entrada R$ ${brl(valorEntrada)}.`;
+  if (!detalhes) {
+    return `${motivo} Não consegui ler os seguros: confira no PAN antes de informar a parcela.`;
+  }
+  if (detalhes.vencimento) motivo += ` 1º vencimento ${detalhes.vencimento}.`;
+  if (detalhes.seguros.length) {
+    const lista = detalhes.seguros.map((s) => `${s.nome} R$ ${s.valor}`).join('; ');
+    motivo += ` ATENÇÃO: a parcela inclui seguros opcionais (${lista}).`;
+  }
+  return motivo;
+}
